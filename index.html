@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Snippet</title>
+<style>
+:root{--bg:#15112a;--panel:#201a3b;--ink:#efeaff;--mute:#a59cc6;--line:#352d5a;--accent:#ff5d8f;--on:#1a0b14;--ok:#5fd6a0;--bad:#ff8a7a;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Avenir Next","Trebuchet MS",system-ui,sans-serif;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+main{max-width:480px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:28px;margin:8px 0 4px}
+.sub{color:var(--mute);margin:0 0 18px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+button,input{font:inherit;color:inherit}
+button{border:0;border-radius:10px;padding:12px 16px;background:var(--accent);color:var(--on);font-weight:700;cursor:pointer}
+button.ghost{background:transparent;border:1px solid var(--line);color:var(--ink)}
+button:disabled{opacity:.4}
+input[type=text],input[type=number]{width:100%;padding:11px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.row{display:flex;gap:8px;align-items:center}.row>*{min-width:0}
+.hidden{display:none}
+.bar{display:flex;gap:6px;margin:6px 0 14px}
+.seg{flex:1;height:10px;border-radius:5px;background:var(--line)}
+.seg.done{background:var(--accent)}.seg.cur{background:var(--mute)}
+.play{width:100%;font-size:20px;padding:18px}
+.dots{display:flex;gap:6px;justify-content:center;margin:12px 0}
+.dot{width:12px;height:12px;border-radius:50%;border:2px solid var(--line)}
+.dot.x{background:var(--bad);border-color:var(--bad)}
+.msg{min-height:24px;margin:8px 0;font-weight:600}
+.msg.ok{color:var(--ok)}.msg.bad{color:var(--bad)}
+.small{color:var(--mute);font-size:14px}
+code{background:var(--bg);padding:2px 6px;border-radius:6px;word-break:break-all}
+</style>
+</head>
+<body>
+<main>
+<h1>Snippet</h1>
+<p class="sub">Guess the song from a split second of audio.</p>
+
+<section id="login" class="card">
+  <p style="margin-top:0">Sign in with Spotify to play your playlist. Open the Spotify app first and start any song so it has a device to play on.</p>
+  <p class="small">Redirect URI for the Spotify dashboard (must match exactly):<br><code id="uri"></code></p>
+  <button id="go" style="width:100%">Sign in with Spotify</button>
+  <div class="msg bad" id="loginmsg"></div>
+</section>
+
+<section id="game" class="hidden">
+  <div class="card">
+    <div class="small" id="score"></div>
+    <div class="bar" id="bar"></div>
+    <button id="play" class="play">Play 1 second</button>
+    <div class="dots" id="dots"></div>
+    <div class="row">
+      <input id="guess" type="text" placeholder="Song title" list="titles" autocomplete="off" autocapitalize="off">
+      <button id="submit">Guess</button>
+    </div>
+    <datalist id="titles"></datalist>
+    <div class="msg" id="msg"></div>
+    <button id="more" class="hidden" style="width:100%"></button>
+    <div id="after" class="hidden row">
+      <button id="full" class="ghost" style="flex:1">Play full song</button>
+      <button id="next" style="flex:1">Next song</button>
+    </div>
+  </div>
+  <div class="card">
+    <label class="small" for="trim">Clip length adjustment (ms). Lower it if clips run long, raise it if they run short.</label>
+    <input id="trim" type="number" value="0" step="50">
+  </div>
+</main>
+
+<script>
+var CLIENT_ID="2ba135e55a024542b65687feb0678366",PLAYLIST="5fwMBACZuYyjmNEdsjh0Um";
+var SCOPES="playlist-read-private user-modify-playback-state user-read-playback-state";
+var REDIRECT=location.origin+location.pathname;
+var STAGES=[1,2,3,5],tracks=[],pool=[],cur=null,stage=0,wrong=0,over=false,wins=0,fails=0,timer=null,token=null;
+var $=function(i){return document.getElementById(i)};
+$("uri").textContent=REDIRECT;
+
+function norm(s){return s.toLowerCase().replace(/\(.*?\)|\[.*?\]/g,"").replace(/[^a-z0-9]/g,"")}
+function rand(n){var a=new Uint8Array(n);crypto.getRandomValues(a);return Array.from(a,function(b){return("0"+b.toString(16)).slice(-2)}).join("")}
+async function sha(s){var d=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s));return btoa(String.fromCharCode.apply(null,new Uint8Array(d))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"")}
+
+$("go").onclick=async function(){
+  var v=rand(32);localStorage.setItem("sn_v",v);
+  var q=new URLSearchParams({client_id:CLIENT_ID,response_type:"code",redirect_uri:REDIRECT,scope:SCOPES,code_challenge_method:"S256",code_challenge:await sha(v)});
+  location.href="https://accounts.spotify.com/authorize?"+q;
+};
+
+async function init(){
+  var p=new URLSearchParams(location.search);
+  if(p.get("error")){$("loginmsg").textContent="Spotify said: "+p.get("error");history.replaceState({},"",REDIRECT);return}
+  if(p.get("code")){
+    var r=await fetch("https://accounts.spotify.com/api/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
+      body:new URLSearchParams({client_id:CLIENT_ID,grant_type:"authorization_code",code:p.get("code"),redirect_uri:REDIRECT,code_verifier:localStorage.getItem("sn_v")||""})});
+    var j=await r.json();history.replaceState({},"",REDIRECT);
+    if(j.access_token){localStorage.setItem("sn_t",j.access_token);localStorage.setItem("sn_e",Date.now()+j.expires_in*1000-60000)}
+    else{$("loginmsg").textContent="Sign-in failed: "+(j.error_description||j.error);return}
+  }
+  if(Date.now()<+localStorage.getItem("sn_e")){token=localStorage.getItem("sn_t");start()}
+}
+
+async function api(path,opts){
+  opts=opts||{};opts.headers={Authorization:"Bearer "+token,"Content-Type":"application/json"};
+  var r=await fetch("https://api.spotify.com/v1"+path,opts);
+  if(r.status===401){localStorage.removeItem("sn_e");location.reload()}
+  return r;
+}
+
+async function loadTracks(){
+  var out=[];
+  for(var ep of["/items","/tracks"]){
+    var r=await api("/playlists/"+PLAYLIST+ep+"?limit=50");
+    if(r.ok){
+      var j=await r.json();
+      (j.items||[]).forEach(function(x){var t=x.item||x.track;if(t&&t.uri&&t.type!=="episode")out.push({title:t.name,artist:(t.artists[0]||{}).name||"",uri:t.uri})});
+      if(out.length)return out;
+    }
+  }
+  return null;
+}
+var BACKUP=[["When Titans Burn","Nombra101"],["Killstreak Anthem","Nombra101"],["Burn the Horizon","Nombra101"],["Scorched Earth Symphony","Nombra101"],["Flamefrags’ 2nd Official Theme Song","Nombra101"],["Inferno Rising","Nombra101"],["Immortal","Nombra101"],["Oblivionfire","Nombra101"],["Blazeborn","Nombra101"],["Ashes Awakened","Nombra101"],["Ashfall","Nombra101"],["Carnage","Nombra101"],["The Zone","Nombra101"],["Incinerated Battlefield","Nombra101"],["Embers of War","Nombra101"],["Pursuit Protocol","Nombra101"],["…con lentitud poderosa","Chris Christodoulou"],["Dread (Bête noire)",""]];
+
+async function start(){
+  $("login").classList.add("hidden");$("game").classList.remove("hidden");
+  tracks=await loadTracks();
+  if(!tracks){tracks=BACKUP.map(function(a){return{title:a[0],artist:a[1],uri:null}});$("msg").textContent="Using built-in song list."}
+  tracks.forEach(function(s){var o=document.createElement("option");o.value=s.title;o.label=s.artist;$("titles").appendChild(o)});
+  nextSong();
+}
+
+async function uriFor(t){
+  if(t.uri)return t.uri;
+  var r=await api("/search?type=track&limit=1&q="+encodeURIComponent(t.title+" "+t.artist));
+  var j=await r.json();var it=j.tracks&&j.tracks.items[0];
+  if(it){t.uri=it.uri;return t.uri}
+  return null;
+}
+
+function nextSong(){
+  if(!pool.length)pool=tracks.slice().sort(function(){return Math.random()-.5});
+  cur=pool.pop();stage=0;wrong=0;over=false;
+  $("guess").value="";$("msg").textContent="";$("msg").className="msg";
+  $("more").classList.add("hidden");$("after").classList.add("hidden");draw();
+}
+
+function draw(){
+  $("score").textContent="Solved "+wins+" · Missed "+fails;
+  var bar=$("bar");bar.innerHTML="";
+  STAGES.forEach(function(s,i){var d=document.createElement("div");d.className="seg"+(i<stage?" done":i===stage&&!over?" cur":"");bar.appendChild(d)});
+  var dots=$("dots");dots.innerHTML="";
+  for(var i=0;i<3;i++){var d=document.createElement("div");d.className="dot"+(i<wrong?" x":"");dots.appendChild(d)}
+  var n=STAGES[stage];$("play").textContent="Play "+n+" second"+(n>1?"s":"");
+  var locked=over||wrong>=3;$("guess").disabled=locked;$("submit").disabled=locked;$("play").disabled=over;
+}
+
+function say(t,bad){$("msg").textContent=t;$("msg").className="msg"+(bad?" bad":"")}
+function pause(){clearTimeout(timer);return api("/me/player/pause",{method:"PUT"})}
+
+async function snippet(secs){
+  clearTimeout(timer);
+  var uri=await uriFor(cur);
+  if(!uri){say("Couldn’t find this song on Spotify.",true);return}
+  var r=await api("/me/player/play",{method:"PUT",body:JSON.stringify({uris:[uri],position_ms:0})});
+  if(r.status===404){say("No active Spotify device. Open Spotify, play any song, then try again.",true);return}
+  if(r.status===403){say("Spotify refused playback. Premium is required.",true);return}
+  timer=setTimeout(pause,Math.max(200,secs*1000+(+$("trim").value||0)));
+}
+$("play").onclick=function(){snippet(STAGES[stage])};
+
+function submit(){
+  if(over||wrong>=3)return;
+  var g=norm($("guess").value);if(!g)return;
+  var t=norm(cur.title);
+  if(g===t||g===norm(cur.artist)+t||g===t+norm(cur.artist)){finish(true);return}
+  wrong++;$("guess").value="";
+  if(wrong>=3){
+    if(stage<STAGES.length-1){
+      var add=STAGES[stage+1]-STAGES[stage];
+      say("Out of guesses for this clip.",true);
+      $("more").textContent="Add "+add+" second"+(add>1?"s":"")+" ("+STAGES[stage+1]+"s total)";
+      $("more").classList.remove("hidden");
+    }else finish(false);
+  }else say("Not it. "+(3-wrong)+" guess"+(3-wrong>1?"es":"")+" left.",true);
+  draw();
+}
+$("submit").onclick=submit;
+$("guess").onkeydown=function(e){if(e.key==="Enter")submit()};
+$("more").onclick=function(){stage++;wrong=0;$("more").classList.add("hidden");say("");draw();snippet(STAGES[stage])};
+
+function finish(win){
+  over=true;pause();if(win)wins++;else fails++;
+  say((win?"Correct! ":"Missed it. ")+cur.title+(cur.artist?" by "+cur.artist:""),!win);
+  if(win)$("msg").className="msg ok";
+  $("more").classList.add("hidden");$("after").classList.remove("hidden");draw();
+}
+$("full").onclick=async function(){var u=await uriFor(cur);if(u)api("/me/player/play",{method:"PUT",body:JSON.stringify({uris:[u],position_ms:0})})};
+$("next").onclick=function(){pause();nextSong()};
+init();
+</script>
+</body>
+</html>
